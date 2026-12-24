@@ -16,7 +16,8 @@ in it wakes, climbs off the page and runs.
 
 ## Play
 
-Open `index.html` in a current Chrome or Edge. That one file is the whole game:
+Play it at **[novasling.ismaiiso.live](https://novasling.ismaiiso.live)**, or open
+`index.html` in a current Chrome or Edge. That one file is the whole game:
 no installation, no server, no network, no downloads.
 
 To install it as an app and play offline, serve the folder over `https://` (or
