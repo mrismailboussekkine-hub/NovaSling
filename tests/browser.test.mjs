@@ -175,7 +175,7 @@ test('a damaged save is noticed, explained and survived', async () => {
 
 test('runs without storage, without sound, and says so plainly without WebGL 2', async () => {
   const p = await open({ before: `Object.defineProperty(window,'localStorage',{get(){throw new DOMException('denied','SecurityError')}});delete window.AudioContext;delete window.webkitAudioContext;` }); await p.eval('novasling.play(0);0'); await p.ready(); await p.click(600, 300); await p.until('novasling.stage.world.state==="play"'); assert.ok(await p.eval('novasling.audio.dead')); p.clean(); await p.close();
-  const s = await serve(dir); servers.push(s.server); const q = await browser.newPage(); await q.send('Page.addScriptToEvaluateOnNewDocument', { source: `const f=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,...a){return t==='webgl2'?null:f.call(this,t,...a)};` }); await q.goto(s.url, 1200); assert.match(await q.eval('document.body.innerText'), /WebGL 2/i); await q.close();
+  const s = await serve(dir); servers.push(s.server); const q = await browser.newPage(); await q.send('Page.addScriptToEvaluateOnNewDocument', { source: `const f=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,...a){return t==='webgl2'?null:f.call(this,t,...a)};` }); await q.goto(s.url, 100); await q.until('/WebGL 2/i.test(document.body?.innerText||"")', 25000); await q.close();
 });
 
 test('the graphics card may vanish and return', async () => {
