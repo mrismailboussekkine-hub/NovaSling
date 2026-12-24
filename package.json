@@ -1,0 +1,16 @@
+{
+  "name": "novasling",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The night sky was a drawing. Someone spilled the ink.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev": "node tools/serve.mjs",
+    "build": "node tools/build.mjs",
+    "icons": "node tools/make-icons.mjs",
+    "test": "node tools/test.mjs",
+    "test:rules": "node tools/test.mjs rules",
+    "test:browser": "node tools/test.mjs browser"
+  }
+}
