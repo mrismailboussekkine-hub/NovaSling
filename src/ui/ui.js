@@ -112,7 +112,10 @@ export class UI {
     setTimeout(() => { if (this.introFor === s) { this.el.intro.className = 'on'; this.el.hud.classList.add('on'); } }, this.g.calm ? 60 : 480);
   }
   prompt() { const n = this.el.intro.querySelector('.prompt'), t = this.g.set.toggle, d = this.g.input.device; if (n) n.textContent = t ? { mouse: 'Click to catch a star. Click again to let go.', touch: 'Tap to catch a star. Tap again to let go.', keys: 'Space to catch a star. Space again to let go.', pad: 'Press to catch a star. Press again to let go.' }[d] : `${HOLD_WORD[d]} to catch a star`; }
-  begun() { this.introFor = null; this.el.intro.className = 'off'; }
+  /** Flight may start before the title card has faded in, so the HUD is raised here too. */
+  begun() { this.introFor = null; this.el.intro.className = 'off'; this.el.hud.classList.add('on'); }
+  /** Closing a menu puts back what it covered: the HUD, or the title card if flight has not begun. */
+  resumed(s) { if (s.world?.state === 'ready') this.beginPlate(s); else this.el.hud.classList.add('on'); }
   clearPlay() { this.introFor = null; this.el.intro.className = ''; this.el.hint.className = ''; this.el.say.className = ''; this.el.praise.innerHTML = ''; clearTimeout(this.timers.hint); clearTimeout(this.timers.say); }
   timed(k, text, secs) { const e = this.el[k]; clearTimeout(this.timers[k]); e.textContent = text; e.className = ''; void e.offsetWidth; e.className = 'on'; this.timers[k] = setTimeout(() => { e.className = 'off'; }, secs * 1000); }
   hint(t, secs = 4.5) { this.timed('hint', t, secs); }

@@ -241,7 +241,7 @@ export class Game {
   nextPlate() { const i = PLATES.findIndex((p, k) => !this.save.data.plates[p.id]?.woken && this.save.unlocked(k)); return i < 0 ? 0 : i; }
   again() { if (this.stage.kind !== 'plate') return this.startNight(this.run?.daily); const i = this.stage.plate.index; this.go(() => this.stagePlate(i), null, { quick: true }); }
   pause() { if (!this.stage?.world || this.stage.kind === 'title' || this.stage.world.state === 'won' || this.stage.world.state === 'lost' || this.turn || this.swap) return; this.paused = true; this.input.clear(); this.audio.play('back'); this.ui.show('pause'); }
-  resume() { if (!this.paused) return; this.ui.hide(); this.paused = false; this.last = 0; this.input.clear(); this.audio.play('press'); }
+  resume() { if (!this.paused) return; this.ui.hide(); this.ui.resumed(this.stage); this.paused = false; this.last = 0; this.input.clear(); this.audio.play('press'); }
 
   startNight(daily = false) {
     this.run = newRun(daily ? todaySeed() : (Math.random() * 4294967296) >>> 0, daily ? SPARKS[0] : this.spark, this.set.gentle);

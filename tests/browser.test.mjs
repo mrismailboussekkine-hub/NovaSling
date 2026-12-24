@@ -45,6 +45,7 @@ const DRIVER = `(() => {
   };
 })();`;
 
+const HUD = '(()=>{const h=document.querySelector("#hud");return +getComputedStyle(h).opacity>.9&&h.querySelectorAll(".flames b").length>0&&h.querySelectorAll(".stars b").length>0})()';
 const FILL = `(n=12)=>{const k=["hare","heron","whale","serpent","owl","stag","carp","ship","moth","fox","elephant","hand"];novasling.save.data.plates=Object.fromEntries(k.slice(0,n).map(k=>[k,{woken:true,unsinged:true,few:true,note:true,best:6,time:40}]));novasling.save.now();novasling.openTitle();}`;
 
 async function open({ width = 1280, height = 720, dpr = 1, mobile = false, before: inject = '', calm = true, quality = 'low', plates = 0, url } = {}) {
@@ -108,9 +109,16 @@ for (const [kind, opts] of [['mouse', { calm: false }], ['touch', { width: 390, 
 test('tap to hold, pause, resume, losing focus, starting over, and leaving', async () => {
   const p = await open(); await p.eval('novasling.set.toggle=true;novasling.applySettings();novasling.play(0);0'); await p.ready();
   await p.click(640, 360); await p.until('!!novasling.stage.world.ember.star', 3000); await sleep(150); assert.ok(await p.eval('!!novasling.stage.world.ember.star'), 'still held after the button is up'); await p.click(640, 360); await p.until('!novasling.stage.world.ember.star', 3000);
-  await p.press('Escape'); await p.screen('pause'); const t = await p.eval('novasling.stage.world.time'); await sleep(250); assert.equal(await p.eval('novasling.stage.world.time'), t, 'time stands still'); await p.press('Escape'); await p.until('novasling.playing'); await sleep(150); assert.ok(await p.eval('novasling.stage.world.time') > t);
+  await p.press('Escape'); await p.screen('pause'); const t = await p.eval('novasling.stage.world.time'); await sleep(250); assert.equal(await p.eval('novasling.stage.world.time'), t, 'time stands still'); await p.press('Escape'); await p.until('novasling.playing'); await p.until(HUD, 2000); await sleep(150); assert.ok(await p.eval('novasling.stage.world.time') > t);
   await p.hit('.pause'); await p.screen('pause'); await p.hit('[data-do="settings"]'); await p.screen('settings'); await p.press('Escape'); await p.screen('pause'); await p.hit('[data-do="resume"]'); await p.until('novasling.playing');
-  await p.eval('window.dispatchEvent(new Event("blur"));0'); await p.screen('pause'); await p.hit('[data-do="again"]'); await p.until('novasling.playing&&novasling.stage.world.time===0', 9000); await p.ready(); await p.eval('novasling.stage.world.state="play";0'); await p.press('KeyP'); await p.screen('pause'); await p.hit('[data-do="atlas"]'); await p.screen('atlas'); p.clean(); await p.close();
+  await p.eval('window.dispatchEvent(new Event("blur"));0'); await p.screen('pause'); await p.hit('[data-do="again"]'); await p.until('novasling.playing&&novasling.stage.world.time===0', 9000); await p.ready(); await p.until('document.querySelector("#intro").className==="on"', 2000); await p.press('Escape'); await p.screen('pause'); await p.press('Escape'); await p.until('novasling.playing&&document.querySelector("#intro").className==="on"', 2000); await p.eval('novasling.stage.world.state="play";0'); await p.press('KeyP'); await p.screen('pause'); await p.hit('[data-do="atlas"]'); await p.screen('atlas'); p.clean(); await p.close();
+});
+
+test('flames and stars show, however early the first press', async () => {
+  for (const calm of [true, false]) {
+    const p = await open({ calm }); await p.eval(`(()=>{novasling.play(0);const go=()=>{const w=novasling.stage.world;if(novasling.stage.kind==='plate'&&w.state==='ready'&&!novasling.turn&&!novasling.swap){document.getElementById('page').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,pointerId:3,pointerType:'mouse',clientX:600,clientY:300}))}else requestAnimationFrame(go)};go();return 0})()`);
+    await p.until('novasling.stage.kind==="plate"&&novasling.stage.world.state==="play"', 9000); await p.until(HUD, 2500); p.clean(); await p.close();
+  }
 });
 
 test('going out, and striking another', async () => {
