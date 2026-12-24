@@ -1,7 +1,7 @@
 // Packs the game into one self-contained index.html (code, styles and font
 // inline, so it also runs by double-clicking the file) and writes the files
 // that make it installable. No dependencies. Usage: node tools/build.mjs
-import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, statSync, cpSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,4 +60,9 @@ export function build({ out = ROOT, quiet = false } = {}) {
   return { html, version };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) build();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // With a folder, write a complete site there, ready for any static host.
+  const out = process.argv[2] ? resolve(process.argv[2]) : ROOT;
+  if (process.argv[2]) { mkdirSync(out, { recursive: true }); cpSync(join(ROOT, 'icons'), join(out, 'icons'), { recursive: true }); }
+  build({ out });
+}

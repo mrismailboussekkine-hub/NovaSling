@@ -16,7 +16,8 @@ const run = ([name, env = {}]) => new Promise(done => {
   const p = spawn(process.execPath, ['--test', '--test-reporter=tap', file], { cwd: ROOT, env: { ...process.env, ...env } });
   let out = ''; p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; });
   p.on('close', code => {
-    const pass = +(out.match(/^# pass (\d+)/m)?.[1] || 0), fail = +(out.match(/^# fail (\d+)/m)?.[1] || (code ? 1 : 0)); let text = '';
+    // A test that runs out of time is reported as cancelled, not failed. It is a failure here.
+    const count = k => +(out.match(new RegExp(`^# ${k} (\\d+)`, 'm'))?.[1] || 0), pass = count('pass'), fail = count('fail') + count('cancelled') || (code ? 1 : 0); let text = '';
     for (const m of out.matchAll(/^(not ok|ok) \d+ - (.*)$/gm)) text += `  ${m[1] === 'ok' ? '✓' : '✗'} [${label}] ${m[2]}\n`;
     if (fail) text += out.split('\n').filter(l => /^\s+(error:|[^ ].*Error|at .*tests|\S.*)/.test(l) && !/duration_ms|^\s+(\.\.\.|---)|type:/.test(l)).slice(0, 60).join('\n') + '\n';
     process.stdout.write(text); done({ pass, fail });

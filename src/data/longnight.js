@@ -53,7 +53,8 @@ export function makeHour(run) {
   if (h > 0) script.push({ foe: 'moth', lit: 1, delay: 2, every: 11 - k * 4, max: 1 + Math.round(k * 2) });
   if (h > 1) script.push({ foe: 'blot', lit: 2, delay: 3, every: 13 - k * 4, max: 1 + Math.round(k * 2) });
   if (theme === 'fish' || h > 6) script.push({ foe: 'fish', lit: 1, delay: 1, every: 10 - k * 2, max: theme === 'fish' ? 3 : 1 });
-  if (theme === 'ink' || h === 10) addWell(13 - k * 3, 120);
+  // The first bottle of the night is a small one.
+  if (theme === 'ink' || h === 10) h < 4 ? addWell(20, 90) : addWell(13 - k * 3, 120);
   if (theme === 'ink' && h > 6) addWell(0, 110);
   if (theme === 'holes') for (let i = 0; i < 2; i++) holes.push([spot(150), spot(150)]);
   if (theme === 'worm') foes.push({ kind: 'worm', x: W - 260, y: H - 240, segments: 9 });

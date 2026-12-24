@@ -88,8 +88,9 @@ There is no App Store, Play Store or desktop installer build. To make one, wrap
 the built folder in a web shell such as Capacitor (Android, iOS) or Electron
 (Windows, macOS, Linux). None of that is set up here.
 
-**Hosting.** Upload `index.html`, `manifest.webmanifest`, `sw.js` and `icons/`
-to any static host. Offline play and installing need `https://`.
+**Hosting.** `node tools/build.mjs dist` writes the complete site to `dist/`,
+ready for any static host. On Vercel, `vercel.json` does this on every push to
+`main`. Offline play and installing need `https://`.
 
 ## If something goes wrong
 

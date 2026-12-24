@@ -120,7 +120,7 @@ input[type=range]:focus{outline:none}input[type=range]:focus-visible::-webkit-sl
 .margins button:is(:hover,:focus-visible){border-color:var(--leaf);transform:translateY(-.25em);background:linear-gradient(color-mix(in srgb,var(--leaf) 13%,transparent),transparent)}
 .verse p{font-style:italic;font-size:1.16em;margin-bottom:.8em;text-wrap:balance;max-width:28em}
 #hud{position:absolute;inset:0;padding:var(--pt) var(--pr) var(--pb) var(--pl);display:grid;grid-template-columns:1fr auto 1fr;align-items:start;opacity:0;transition:opacity .5s;text-shadow:0 0 .5em rgb(var(--stain)),0 0 .2em rgb(var(--stain))}
-#hud.on{opacity:1}html:not(.playing) #hud.on{opacity:0}.menu :is(#hud,#intro,#hint,#say,#praise){opacity:0!important;animation:none}
+#hud.on{opacity:1}.pale #hud{text-shadow:0 0 .25em rgb(var(--stain)),0 0 .4em rgb(var(--stain)),0 0 .7em rgb(var(--stain)),0 0 1em rgb(var(--stain))}html:not(.playing) #hud.on{opacity:0}.menu :is(#hud,#intro,#hint,#say,#praise){opacity:0!important;animation:none}
 .flames{display:flex;gap:.18em;font-size:1.05em}.flames svg{width:1em;height:1.4em;color:#ffb14a;filter:drop-shadow(0 0 .25em rgb(var(--stain)));transform-origin:50% 90%;animation:lick 1.7s ease-in-out infinite alternate}.flames b:nth-child(2) svg{animation-duration:1.3s}.flames b:nth-child(3) svg{animation-duration:2.1s}
 .flames .out svg{color:transparent;stroke:var(--text);stroke-width:1.4;opacity:.6;animation:none}.flames.last svg{animation-duration:.35s}.flames.beat{animation:beat .6s}.pale .flames b:not(.out) svg{color:#c4480a}
 @keyframes lick{from{transform:scale(.96,.95) skewX(-2deg)}to{transform:scale(1.02,1.05) skewX(3deg)}}@keyframes beat{40%{transform:scale(1.25)}}
@@ -3118,7 +3118,7 @@ const theme = themes[h] || rng.pick(themes.slice(1, 11));
 if (h > 0) script.push({ foe: 'moth', lit: 1, delay: 2, every: 11 - k * 4, max: 1 + Math.round(k * 2) });
 if (h > 1) script.push({ foe: 'blot', lit: 2, delay: 3, every: 13 - k * 4, max: 1 + Math.round(k * 2) });
 if (theme === 'fish' || h > 6) script.push({ foe: 'fish', lit: 1, delay: 1, every: 10 - k * 2, max: theme === 'fish' ? 3 : 1 });
-if (theme === 'ink' || h === 10) addWell(13 - k * 3, 120);
+if (theme === 'ink' || h === 10) h < 4 ? addWell(20, 90) : addWell(13 - k * 3, 120);
 if (theme === 'ink' && h > 6) addWell(0, 110);
 if (theme === 'holes') for (let i = 0; i < 2; i++) holes.push([spot(150), spot(150)]);
 if (theme === 'worm') foes.push({ kind: 'worm', x: W - 260, y: H - 240, segments: 9 });
