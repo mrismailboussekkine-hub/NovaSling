@@ -114,6 +114,35 @@ test('tap to hold, pause, resume, losing focus, starting over, and leaving', asy
   await p.eval('window.dispatchEvent(new Event("blur"));0'); await p.screen('pause'); await p.hit('[data-do="again"]'); await p.until('novasling.playing&&novasling.stage.world.time===0', 9000); await p.ready(); await p.until('document.querySelector("#intro").className==="on"', 2000); await p.press('Escape'); await p.screen('pause'); await p.press('Escape'); await p.until('novasling.playing&&document.querySelector("#intro").className==="on"', 2000); await p.eval('novasling.stage.world.state="play";0'); await p.press('KeyP'); await p.screen('pause'); await p.hit('[data-do="atlas"]'); await p.screen('atlas'); p.clean(); await p.close();
 });
 
+test('without a graphics chip the game draws the light way, and stays playable', async () => {
+  const soft = await launch({ browser: process.env.BROWSER || 'chrome', args: ['--disable-gpu'] });
+  try {
+    const p = await soft.newPage({ width: 1280, height: 720 }); await p.goto(pathToFileURL(join(dir, 'index.html')).href, 100);
+    await p.until('window.novasling&&novasling.ui.screen==="title"', 25000); assert.equal(await p.eval('novasling.renderer.software'), true, 'this browser should be drawing on the processor');
+    assert.match(await p.eval('document.querySelector("#toast").textContent'), /graphics chip/);
+    // Asking for more must not bring back two frames a second.
+    await p.eval('novasling.save.data.settings.quality="ultra";novasling.save.data.settings.calm=false;novasling.applySettings();0'); assert.equal(await p.eval('novasling.renderer.quality'), 'lite');
+    await p.eval('novasling.play(0);0'); await p.until('novasling.turn', 9000); await p.until('novasling.playing&&novasling.stage.world.state==="ready"&&!novasling.turn&&!novasling.swap', 12000);
+    await p.eval('document.getElementById("page").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,pointerId:3,pointerType:"mouse",clientX:600,clientY:300}));0');
+    await p.until('novasling.stage.world.litCount>0', 15000); await sleep(1500);
+    const fps = await p.eval('new Promise(r=>{let n=0;const t=performance.now(),f=()=>{n++;performance.now()-t<2000?requestAnimationFrame(f):r(n/2)};requestAnimationFrame(f)})');
+    assert.ok(fps > 10, `only ${fps} frames a second`); // about 60 on an idle dual-core laptop, but tests share the machine. It used to be 2
+    assert.ok(await p.eval('(()=>{const r=novasling.renderer,g=r.gl,a=new Uint8Array(4*r.W*r.H);novasling.draw(0.016);g.readPixels(0,0,r.W,r.H,g.RGBA,g.UNSIGNED_BYTE,a);let lo=255,hi=0;for(let i=0;i<a.length;i+=4){lo=Math.min(lo,a[i]);hi=Math.max(hi,a[i])}return hi-lo>120})()'), 'the page is blank');
+    assert.deepEqual(p.errors, []);
+  } finally { await soft.close(); }
+});
+
+test('auto picture reacts to very slow frames, and leaves a 30-frame battery saver alone', async () => {
+  const p = await open({ quality: 'auto' }), feed = (ms, secs) => p.eval(`(()=>{const g=novasling,f=g.watchSpeed;g.perf={ema:16,slow:0,good:0};const t=g.turn;g.turn=null;for(let i=0;i<${secs}*1000/${ms};i++)Game_watch.call(g,${ms}/1000);g.turn=t;return g.renderer.quality+' '+g.renderer.dynamic.toFixed(2)})()`);
+  await p.eval('window.Game_watch=Object.getPrototypeOf(novasling).watchSpeed;novasling.watchSpeed=()=>{};0');
+  const reset = () => p.eval('novasling.renderer.setQuality("high");novasling.renderer.setDynamic(1);0');
+  await reset(); assert.equal(await feed(16.7, 20), 'high 1.00', 'smooth play must not cost quality');
+  await reset(); assert.equal(await feed(33.3, 20), 'high 1.00', 'a capped browser must get its picture back');
+  await reset(); assert.match(await feed(400, 3), /^lite/, 'very slow frames must be acted on within seconds');
+  await p.eval('novasling.set.master=0.4;novasling.applySettings();0'); assert.equal(await p.eval('novasling.renderer.quality'), 'lite', 'changing the volume must not undo it');
+  await p.eval('novasling.draw(0.016);0'); await reset(); await p.eval('novasling.draw(0.016);0'); p.clean(); await p.close();
+});
+
 test('flames and stars show, however early the first press', async () => {
   for (const calm of [true, false]) {
     const p = await open({ calm }); await p.eval(`(()=>{novasling.play(0);const go=()=>{const w=novasling.stage.world;if(novasling.stage.kind==='plate'&&w.state==='ready'&&!novasling.turn&&!novasling.swap){document.getElementById('page').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,pointerId:3,pointerType:'mouse',clientX:600,clientY:300}))}else requestAnimationFrame(go)};go();return 0})()`);

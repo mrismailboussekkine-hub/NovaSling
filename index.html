@@ -653,7 +653,13 @@ if (float) tries.push([gl.R11F_G11F_B10F, gl.RGB, gl.HALF_FLOAT]);
 if (half) tries.push([gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT]);
 tries.push([gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE]);
 const hdr = tries.find(f => testFormat(gl, f));
-return { gl, hdr: { fmt: hdr, isFloat: hdr[0] !== gl.RGBA8 }, ldr: [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE] };
+return { gl, software: drawnByProcessor(gl), hdr: { fmt: hdr, isFloat: hdr[0] !== gl.RGBA8 }, ldr: [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE] };
+}
+/** True when the browser has no graphics chip to use, usually because hardware
+acceleration is switched off, and is drawing on the processor instead. */
+function drawnByProcessor(gl) {
+const x = gl.getExtension('WEBGL_debug_renderer_info'), name = String(gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+return /swiftshader|basic render|llvmpipe|softpipe|software|\bwarp\b/i.test(name);
 }
 function testFormat(gl, [i, f, t]) {
 const tex = gl.createTexture(), fb = gl.createFramebuffer();
@@ -1046,6 +1052,8 @@ vec2 toWorld(vec2 c){ vec2 d=c/uView.zw; return uView.xy+vec2(d.x*uRoll.x+d.y*uR
 `;
 const HASH = `float hash(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
 `;
+const TONE = `uniform float uFade; vec3 toneRoot(vec3 s){ return clamp(s*(.6001+s*(1.3346+s*9.5272))/(1.+s*(.688+s*(1.8017+s*9.3004))),0.,1.); } vec3 tone(vec3 x){ return toneRoot(sqrt(max(x,0.))); }
+`;
 const TILE = `${HASH}
 float vn(vec2 p,vec2 per){ vec2 i=floor(p),f=fract(p); f=f*f*f*(f*(f*6.-15.)+10.);
 float a=hash(mod(i,per)),b=hash(mod(i+vec2(1,0),per)),c=hash(mod(i+vec2(0,1),per)),d=hash(mod(i+1.,per));
@@ -1120,7 +1128,7 @@ float groove=smoothstep(.16,.5,textureLod(uRelief,uv,1.8).g); float a=max(hatch*
 const BATCH_VS = `${HEAD}layout(location=0) in vec4 aPos; layout(location=1) in vec4 aCol; layout(location=2) in vec4 aK; ${VIEW}
 out vec2 uv; out vec4 col; flat out vec2 kp; out vec2 al; out vec2 w; out vec2 scr;
 void main(){ uv=aPos.zw; col=aCol; kp=aK.xy; al=aK.zw; w=aPos.xy; vec2 c=toClip(aPos.xy); scr=c*.5+.5; gl_Position=vec4(c,0,1); }`;
-const BATCH_FS = `${HEAD}in vec2 uv; in vec4 col; flat in vec2 kp; in vec2 al; in vec2 w; in vec2 scr; out vec4 o; ${HASH}
+const batchFS = lite => `${HEAD}in vec2 uv; in vec4 col; flat in vec2 kp; in vec2 al; in vec2 w; in vec2 scr; out vec4 o; ${HASH}${lite ? TONE : ''}
 uniform sampler2D uLabels,uLeafTex,uLight; uniform int uMode; uniform float uTime,uAmbient,uPx;
 void main(){ int k=int(kp.x+.5); float a=1.; vec3 c=col.rgb; float d=length(uv);
 if(k==1){ a=max(0.,1.-d); a=a*a*(.35+.65*a*a); }
@@ -1136,7 +1144,31 @@ else if(k==9){ float x=uv.x,y=abs(uv.y); float n=hash(floor(vec2(w*.35)+floor(uT
 else if(k==10){ float y=1.-abs(uv.y); a=y*y*(.35+.65*y); }
 if(uMode>0){ o=vec4(sqrt(max(c,0.)),a*col.a); return; }
 if(al.y>0.){ vec3 L=texture(uLight,scr).rgb; c*=mix(vec3(1.),vec3(uAmbient)*1.1+L*1.25,al.y); }
-a*=col.a; o=vec4(c*a,a*(1.-al.x)); }`;
+a*=col.a; ${lite ? 'vec3 g=tone(c*a); o=vec4(mix(tone(c)*a,g,al.x),mix(a,max(g.r,max(g.g,g.b))*.75,al.x))*vec4(vec3(uFade),1.);' : 'o=vec4(c*a,a*(1.-al.x));'} }`;
+const BATCH_FS = batchFS(false), ACTOR_LITE_FS = batchFS(true);
+const LITE_VS = `${HEAD}${VIEW} uniform vec4 uMap; out vec2 uv,w,st; void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2); uv=p; p=p*2.-1.; w=toWorld(p); st=w*uMap.xy+uMap.zw; gl_Position=vec4(p,0,1); }`;
+const SHEET_FS = `${HEAD}in vec2 st; out vec4 o; uniform sampler2D uSheet; void main(){ o=texture(uSheet,st,-.35); }`;
+/** Paper grain and the embossed creature, as slopes: xy slope, z blotches. */
+const GRAIN_FS = `${HEAD}in vec2 w; out vec4 o; uniform sampler2D uPaper,uRelief; uniform vec4 uBox; uniform float uEmboss;
+void main(){ vec4 p=texture(uPaper,w/300.),b=texture(uPaper,w/760.+.21); vec2 n=((p.xy-.5)*1.5+(b.xy-.5)*.9);
+vec2 q=(w-uBox.xy)/(uBox.z*vec2(4.,2.6))+.5; if(uEmboss>0.&&all(greaterThan(q,vec2(0.)))&&all(lessThan(q,vec2(1.)))){ vec2 k=vec2(1./768.,1./499.)*1.5;
+n-=vec2(textureLod(uRelief,q+vec2(k.x,0),1.).r-textureLod(uRelief,q-vec2(k.x,0),1.).r,textureLod(uRelief,q+vec2(0,k.y),1.).r-textureLod(uRelief,q-vec2(0,k.y),1.).r)*uEmboss*3.2; }
+o=vec4(clamp(n*.25+.5,0.,1.),b.a,1.); }`;
+/** All the light falling on the page, at half size: it is smooth, so nobody can tell. */
+const GLOW_FS = `${HEAD}in vec2 uv,w,st; out vec4 o; uniform sampler2D uLight,uGrain; uniform vec4 uEmber; uniform vec3 uEmberCol,uTint; uniform float uAmbient,uVig;
+void main(){ vec4 p=texture(uGrain,st); vec3 L=texture(uLight,uv).rgb; vec2 n=p.xy*4.-2.;
+vec2 de=uEmber.xy-w; float r2=dot(de,de),cut=clamp(1.21-r2*7.6e-7,0.,1.),att=uEmber.z/(1.+r2*2.381e-5)*cut*cut,re=max(0.,1.+dot(n,de)*inversesqrt(r2+3600.)*2.1);
+vec2 v=(uv-.5)*vec2(1.,.92); float vg=1.-dot(v,v)*uVig; vec3 T=uAmbient*(1.+dot(n,vec2(-.3375,-.465)))+L*1.2+uEmberCol*(att*re*1.62);
+o=vec4(sqrt(T*uTint)*vg/2.2,p.z); }`;
+const LITE_FS = `${HEAD}in vec2 uv,w,st; out vec4 o; ${TONE}
+uniform sampler2D uMat,uGlow,uInk,uLeafTex; uniform vec2 uInkSize; uniform vec4 uEmber; uniform vec3 uEmberCol,uInkCol; uniform float uInkOn,uTime;
+void main(){ vec4 m=texture(uMat,uv),g=texture(uGlow,uv); vec3 q=g.rgb*2.2,s=m.rgb*q;
+if(m.a>.02){ vec4 l=texture(uLeafTex,w/210.); vec2 N=(l.xy-.5)*1.9; float env=smoothstep(-.55,.85,N.x*.8-N.y*1.1+.22*sin((w.x+w.y)*.0045+uTime*.35)); env=.55+.75*env*env;
+vec2 de=uEmber.xy-w; float r2=dot(de,de),sh=max(0.,1.+dot(N,de)*inversesqrt(r2+3600.)*1.6); sh*=sh/(1.+r2*2.381e-5)*uEmber.z; s=mix(s,sqrt((s*s*(env+sh*.35)+uEmberCol*sh*sh*.10)*(.72+.28*l.b)),m.a); }
+if(uInkOn>0.){ vec4 k=texture(uInk,((w+(g.a-.5)*vec2(60.,-46.))/14.+.5)/uInkSize);
+if(k.r>.03||k.g>.01){ float body=smoothstep(.42,.54,k.r),rim=smoothstep(.80,.46,k.r)*body; vec3 c=s*s*mix(vec3(1.),vec3(.42,.42,.52),smoothstep(.10,.5,k.r)),T=q*q;
+c=mix(c,uInkCol*(1.+T*.6+rim*3.)+T*rim*.05,body); float h=k.g; c+=mix(vec3(1.,.16,.02),vec3(1.,.72,.25),h)*(h*h*.7+h*(1.-h)*.4)*uEmberCol.r; s=sqrt(c); } }
+o=vec4(toneRoot(s)*uFade,1.); }`;
 const COMPOSITE_FS = `${HEAD}in vec2 uv; out vec4 o; ${VIEW}
 uniform sampler2D uMat,uLight,uInk,uPaper,uLeafTex,uRelief; uniform vec2 uLightPx,uInkSize; uniform vec4 uEmber; uniform vec3 uEmberCol,uInkCol; uniform float uAmbient,uInkOn,uEmboss,uTime,uDetail; uniform vec4 uBox;
 vec4 inkAt(vec2 w){ vec2 p=w/14.+.5; vec2 i=floor(p-.5)+.5,f=p-i; vec2 w0=f*(-.5+f*(1.-.5*f)); // smooth cubic, two-tap per axis
@@ -1187,7 +1219,7 @@ if(th<1.5708){ float s=1.-.55*smoothstep(.0,1.57,th); s+=.22*exp(-pow((th-.55)/.
 else { float s=.50+.55*sin(th)+.10*(p.b-.5); vec3 b=uBack*(.82+.36*p.a); b=mix(b,f*uBack*1.4,.10); o=vec4(b*s,1.); } }`;
 const SHADE_FS = `${HEAD}in vec2 uv; out vec4 o; uniform float uT,uAspect,uFlip;
 void main(){ vec2 u=uFlip>.5?vec2(1.-uv.x,uv.y):uv; vec2 p=vec2(u.x*uAspect,u.y); vec2 n=normalize(vec2(1.,-.30+.30*uT)); float c=mix(uAspect,-.30,uT); float d=dot(p,n)-c; float a=smoothstep(.75,.0,d)*smoothstep(-.2,.05,d)*.62*(1.-uT*.6); o=vec4(0,0,0,a); }`;
-return { FULL_VS, PAGE_FS, CHART_VS, CHART_FS, GILD_VS, GILD_FS, BEAST_VS, BEAST_FS, BATCH_VS, BATCH_FS, COMPOSITE_FS, DOWN_FS, UP_FS, FINAL_FS, TURN_VS, TURN_FS, SHADE_FS, PAPER_FS, LEAF_FS, SLOPE_FS };
+return { FULL_VS, PAGE_FS, CHART_VS, CHART_FS, GILD_VS, GILD_FS, BEAST_VS, BEAST_FS, BATCH_VS, BATCH_FS, COMPOSITE_FS, DOWN_FS, UP_FS, FINAL_FS, TURN_VS, TURN_FS, SHADE_FS, PAPER_FS, LEAF_FS, SLOPE_FS, LITE_VS, SHEET_FS, GRAIN_FS, GLOW_FS, LITE_FS, ACTOR_LITE_FS };
 })();
 const $render_renderer = (() => {
 const { openGL, Program, makeTexture, makeTarget, freeTarget, bindTarget } = $render_gl;
@@ -1200,12 +1232,13 @@ const SH = $render_shaders;
 const lin = v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 const hex = h => [1, 3, 5].map(i => lin(parseInt(h.slice(i, i + 2), 16) / 255));
 const QUALITY = {
+lite:   { pixels: 0.50e6, dpr: 1, bloom: 0, detail: 0.7, particles: 0.4 }, // its own drawing path, see finishLite
 low:    { pixels: 0.42e6, dpr: 1.5, bloom: 3, detail: 0.7, particles: 0.45 },
 medium: { pixels: 0.95e6, dpr: 2, bloom: 4, detail: 0.9, particles: 0.7 },
 high:   { pixels: 2.10e6, dpr: 2, bloom: 4, detail: 1, particles: 1 },
 ultra:  { pixels: 4.60e6, dpr: 3, bloom: 5, detail: 1.1, particles: 1.35 },
 };
-const GILD_SLOTS = 8;
+const GILD_SLOTS = 8, SHEET = 1536, DESK = 240;
 const ANIMS = { bound: 0, swim: 1, flap: 2, slither: 3, sail: 4, glide: 5, walk: 6, wave: 7 };
 class Renderer {
 constructor(canvas) {
@@ -1221,7 +1254,7 @@ catch (err) { console.warn('Could not restore graphics', err); }
 });
 }
 build(g) {
-const gl = (this.gl = g.gl); this.hdr = g.hdr; this.ldr = g.ldr;
+const gl = (this.gl = g.gl); this.software = g.software; this.div = 0; this.sheet = this.grain = null; this.hdr = g.hdr; this.ldr = g.ldr;
 const P = (v, f, n) => new Program(gl, v, f, n);
 this.p = {
 page: P(SH.FULL_VS, SH.PAGE_FS, 'page'), chart: P(SH.CHART_VS, SH.CHART_FS, 'chart'), gild: P(SH.GILD_VS, SH.GILD_FS, 'gild'),
@@ -1230,6 +1263,7 @@ down: P(SH.FULL_VS, SH.DOWN_FS, 'down'), up: P(SH.FULL_VS, SH.UP_FS, 'up'), fina
 turn: P(SH.TURN_VS, SH.TURN_FS, 'turn'), shade: P(SH.FULL_VS, SH.SHADE_FS, 'shade'),
 paper: P(SH.FULL_VS, SH.PAPER_FS, 'paper'), leaf: P(SH.FULL_VS, SH.LEAF_FS, 'leaf'), slope: P(SH.FULL_VS, SH.SLOPE_FS, 'slope'),
 };
+if (this.software) { this.quality = 'lite'; this.canvas.style.imageRendering = 'pixelated'; } if (this.quality === 'lite') this.liteShaders();
 this.empty = gl.createVertexArray();
 this.white = makeTexture(gl, 1, 1, this.ldr, { data: new Uint8Array([255, 255, 255, 255]) });
 this.black = makeTexture(gl, 1, 1, this.ldr, { data: new Uint8Array([0, 0, 0, 0]) });
@@ -1241,6 +1275,10 @@ this.chart = { ink: this.mesh(7, [4, 3]), leaf: this.mesh(7, [4, 3]) };
 this.gilds = Array.from({ length: GILD_SLOTS }, () => ({ ...this.mesh(2, [2]), on: false }));
 this.grid = this.gridMesh(48, 30);
 this.t = {}; this.W = 0; this.H = 0; this.hasPage = false; this.turnGrid = null;
+}
+liteShaders() {
+if (this.p.lite) return; const P = (v, f, n) => new Program(this.gl, v, f, n);
+Object.assign(this.p, { sheet: P(SH.LITE_VS, SH.SHEET_FS, 'sheet'), grain: P(SH.LITE_VS, SH.GRAIN_FS, 'grain'), glow: P(SH.LITE_VS, SH.GLOW_FS, 'glow'), lite: P(SH.LITE_VS, SH.LITE_FS, 'lite'), actorLite: P(SH.BATCH_VS, SH.ACTOR_LITE_FS, 'actorLite') });
 }
 /** Wait for the shaders without blocking the page, then bake the paper and leaf. */
 async ready() {
@@ -1268,19 +1306,26 @@ fill(m, data) { const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo); gl.bu
 gridMesh(nx, ny) { const d = []; for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { const a = x / nx, b = y / ny, c = (x + 1) / nx, e = (y + 1) / ny; d.push(a, b, c, b, c, e, a, b, c, e, a, e); } const m = this.mesh(2, [2]); this.fill(m, new Float32Array(d)); return m; }
 drawMesh(m) { const gl = this.gl; gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, 0, m.n); }
 full() { const gl = this.gl; gl.bindVertexArray(this.empty); gl.drawArrays(gl.TRIANGLES, 0, 3); }
-setQuality(q) { if (!QUALITY[q]) q = 'high'; if (q !== this.quality) { this.quality = q; this.resize(true); } }
-setDynamic(k) { k = clamp(k, 0.5, 1); if (Math.abs(k - this.dynamic) > 0.01) { this.dynamic = k; this.resize(true); } }
+setQuality(q) { if (this.software) q = 'lite'; // whatever was asked for: anything richer runs at a few frames a second
+if (!QUALITY[q]) q = 'high'; if (q === 'lite') this.liteShaders(); if (q !== this.quality) { this.quality = q; this.resize(true); } }
+setDynamic(k) { k = clamp(k, 0.4, 1); if (Math.abs(k - this.dynamic) > 0.01) { this.dynamic = k; this.resize(true); } }
+/** Software drawing only: a coarser (+1) or finer (-1) fraction of the screen. False when there is none. */
+setCoarse(by) { const d = this.div + by; if (d < 1 || d > 8 || (by > 0 && this.W < 330)) return false; this.div = d; this.resize(true); return true; }
 resize(force) {
 const gl = this.gl, q = QUALITY[this.quality], c = this.canvas, dpr = Math.min(window.devicePixelRatio || 1, q.dpr);
 const cw = Math.max(1, c.clientWidth || window.innerWidth), ch = Math.max(1, c.clientHeight || window.innerHeight);
 const k = Math.min(dpr, Math.sqrt(q.pixels / (cw * ch))) * this.dynamic;
-const max = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096, W = clamp(Math.round(cw * k), 2, max), H = clamp(Math.round(ch * k), 2, max);
+const max = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096; let W = clamp(Math.round(cw * k), 2, max), H = clamp(Math.round(ch * k), 2, max);
+if (this.software) {
+const real = window.devicePixelRatio || 1, sw = cw * real, sh = ch * real, budget = 0.24e6 * clamp((navigator.hardwareConcurrency || 4) / 4, 1, 4);
+this.div ||= clamp(Math.ceil(Math.sqrt(sw * sh / budget) - 0.08), 1, 8); W = Math.max(2, Math.ceil(sw / this.div)); H = Math.max(2, Math.ceil(sh / this.div));
+}
 this.cssW = cw; this.cssH = ch; this.px = W / cw;
 if (!force && W === this.W && H === this.H) return;
 this.W = c.width = W; this.H = c.height = H;
 for (const t of Object.values(this.t)) Array.isArray(t) ? t.forEach(x => freeTarget(gl, x)) : freeTarget(gl, t);
 const mk = (w, h, f = this.hdr.fmt) => makeTarget(gl, w, h, f);
-this.t = { mat: mk(W, H, this.ldr), hdr: mk(W, H), light: mk(W / 8, H / 8), bloom: Array.from({ length: q.bloom }, (_, i) => mk(W / 2 ** (i + 1), H / 2 ** (i + 1))), page: mk(W, H, this.ldr) };
+this.t = this.quality === 'lite' ? { mat: mk(W, H, this.ldr), light: mk(W / 6, H / 6), glow: mk(W / 2, H / 2, this.ldr), page: mk(W, H, this.ldr) } : { mat: mk(W, H, this.ldr), hdr: mk(W, H), light: mk(W / 8, H / 8), bloom: Array.from({ length: q.bloom }, (_, i) => mk(W / 2 ** (i + 1), H / 2 ** (i + 1))), page: mk(W, H, this.ldr) };
 this.hasPage = false;
 }
 setPage(plate, palette, title, extra = []) {
@@ -1292,10 +1337,10 @@ this.labels.set([...c.labels.map(l => l.text), ...extra]);
 this.pal = Object.fromEntries(['page', 'stain', 'line', 'leaf', 'ink', 'ember'].map(k => [k, hex(palette[k])]));
 this.pal.ambient = palette.ambient; this.pal.pale = palette.pale;
 this.gilds.forEach(g => { g.on = false; });
-this.inkVersion = -1;
+this.inkVersion = -1; this.sheetFor = null;
 }
 setRelief(data) {
-const gl = this.gl; this.relief = data;
+const gl = this.gl; this.relief = data; this.sheetFor = null;
 gl.bindTexture(gl.TEXTURE_2D, this.reliefTex.tex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
 gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, RELIEF_W, RELIEF_H, gl.RGBA, gl.UNSIGNED_BYTE, data); gl.generateMipmap(gl.TEXTURE_2D);
 }
@@ -1323,12 +1368,13 @@ if (f.ink) this.uploadInk(f.ink);
 gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND);
 bindTarget(gl, t.light); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.blendFunc(gl.ONE, gl.ONE);
 p.batch.use({ ...V, uMode: 0, uTime: f.time, uAmbient: 1, uPx: px, uLabels: this.black, uLeafTex: this.leafTex, uLight: this.black }); b.light.draw();
-bindTarget(gl, t.mat); gl.disable(gl.BLEND);
-p.page.use({ ...V, uPaper: this.paper, uPage: pal.page, uStain: pal.stain, uSize: [this.page.plate.w, this.page.plate.h], uAge: 1 }); this.full();
-gl.enable(gl.BLEND);
 const pigment = () => gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE_MINUS_SRC_ALPHA), leaf = () => gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-pigment(); p.chart.use({ ...V, uPx: px, uColor: pal.line, uAlpha: f.chartAlpha ?? 0.8 }); this.drawMesh(this.chart.ink);
-leaf(); p.chart.set({ uColor: pal.leaf, uAlpha: (f.chartAlpha ?? 0.8) * 1.1 }); this.drawMesh(this.chart.leaf);
+const page = (V, px, a = f.chartAlpha ?? 0.8) => {
+gl.disable(gl.BLEND); p.page.use({ ...V, uPaper: this.paper, uPage: pal.page, uStain: pal.stain, uSize: [this.page.plate.w, this.page.plate.h], uAge: 1 }); this.full(); gl.enable(gl.BLEND);
+pigment(); p.chart.use({ ...V, uPx: px, uColor: pal.line, uAlpha: a }); this.drawMesh(this.chart.ink);
+leaf(); p.chart.set({ uColor: pal.leaf, uAlpha: a * 1.1 }); this.drawMesh(this.chart.leaf);
+};
+if (q === QUALITY.lite) this.laySheet(page, V, f.chartAlpha ?? 0.8, f.emboss || 0, box); else { bindTarget(gl, t.mat); page(V, px); }
 const flat = { ...V, uTime: f.time, uAmbient: ambient, uPx: px, uLabels: this.labels.tex, uLeafTex: this.leafTex, uLight: t.light };
 pigment(); p.batch.use({ ...flat, uMode: 1 }); b.pigment.draw();
 const live = this.gilds.filter(g => g.on);
@@ -1338,8 +1384,9 @@ for (const g of live) { g.t += f.dt * g.speed; p.gild.set({ uFire: [g.x, g.y, g.
 }
 if (f.beast && f.beast.alpha > 0.001) this.drawBeast(f.beast, V, pigment, leaf);
 leaf(); p.batch.use({ ...flat, uMode: 2 }); b.leaf.draw();
-bindTarget(gl, t.hdr); gl.disable(gl.BLEND);
 const e = f.ember || { x: 0, y: 0, power: 0 };
+if (q === QUALITY.lite) return this.finishLite(f, V, flat, e, ambient);
+bindTarget(gl, t.hdr); gl.disable(gl.BLEND);
 p.comp.use({ ...V, uMat: t.mat, uLight: t.light, uInk: f.ink && this.inkTex ? this.inkTex : this.black, uPaper: this.paper, uLeafTex: this.leafTex, uRelief: this.reliefTex,
 uLightPx: [1 / t.light.w, 1 / t.light.h], uInkSize: f.ink ? [f.ink.gw, f.ink.gh] : [1, 1], uEmber: [e.x, e.y, e.power, 0], uEmberCol: e.color || pal.ember, uInkCol: pal.ink,
 uAmbient: ambient, uInkOn: f.ink && f.ink.active ? 1 : 0, uEmboss: f.emboss || 0, uTime: f.time, uDetail: q.detail, uBox: box }); this.full();
@@ -1356,6 +1403,33 @@ bindTarget(gl, target, this.W, this.H);
 const S = (f.shocks || []).map(s => this.shock(s, f.cam));
 p.final.use({ uHdr: t.hdr, uBloom: t.bloom[0], uRes: [this.W, this.H], uTime: f.time % 97, uBloomK: 0.42, uVig: f.vignette ?? 0.55, uFade: f.fade ?? 1, uGrain: pal.pale ? 0.02 : 0.028, uSat: f.sat ?? 1.06, uTint: f.tint || [1, 1, 1], uShock: S[0] || [0, 0, 0, 0], uShock2: S[1] || [0, 0, 0, 0] });
 this.full();
+};
+if (f.capture) { out(t.page); this.hasPage = true; }
+out(null);
+if (f.turn && this.hasPage) this.drawTurn(f.turn, f.time);
+gl.bindVertexArray(null);
+}
+/** The bare page never changes during a plate, so it is painted once and then only copied. */
+laySheet(page, V, alpha, emboss, box) {
+const { gl, p, t } = this, { w, h } = this.page.plate, W = w + DESK * 2, H = h + DESK * 2, key = `${alpha} ${emboss} ${box}`;
+this.map = [1 / W, -1 / H, DESK / W, 1 - DESK / H];
+if (this.sheetFor !== key) {
+const flat = { uView: [w / 2, h / 2, 2 / W, -2 / H], uRoll: [1, 0] }, mips = t => { gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST); gl.generateMipmap(gl.TEXTURE_2D); };
+this.sheet ||= makeTarget(gl, SHEET, SHEET * H / W, this.ldr, { mip: true }); this.grain ||= makeTarget(gl, SHEET, SHEET * H / W, this.ldr, { mip: true }); this.sheetFor = key;
+bindTarget(gl, this.sheet); page(flat, W / SHEET, alpha); mips(this.sheet);
+bindTarget(gl, this.grain); gl.disable(gl.BLEND); p.grain.use({ ...flat, uMap: this.map, uPaper: this.paper, uRelief: this.reliefTex, uBox: box, uEmboss: emboss }); this.full(); mips(this.grain);
+}
+bindTarget(gl, t.mat); gl.disable(gl.BLEND); p.sheet.use({ ...V, uSheet: this.sheet, uMap: this.map }); this.full(); gl.enable(gl.BLEND);
+}
+/** Light, film and actors in one go, straight to the screen: no HDR buffer and no bloom. */
+finishLite(f, V, flat, e, ambient) {
+const { gl, p, t, pal } = this, fade = f.fade ?? 1;
+const at = { ...V, uMap: this.map, uEmber: [e.x, e.y, e.power, 0], uEmberCol: e.color || pal.ember };
+gl.disable(gl.BLEND); bindTarget(gl, t.glow); p.glow.use({ ...at, uLight: t.light, uGrain: this.grain, uTint: f.tint || [1, 1, 1], uAmbient: ambient, uVig: f.vignette ?? 0.55 }); this.full();
+const out = target => {
+bindTarget(gl, target, this.W, this.H); gl.disable(gl.BLEND);
+p.lite.use({ ...at, uMat: t.mat, uGlow: t.glow, uInk: f.ink && this.inkTex ? this.inkTex : this.black, uLeafTex: this.leafTex, uInkSize: f.ink ? [f.ink.gw, f.ink.gh] : [1, 1], uInkCol: pal.ink, uInkOn: f.ink && f.ink.active ? 1 : 0, uTime: f.time, uFade: fade }); this.full();
+gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); p.actorLite.use({ ...flat, uMode: 0, uFade: fade }); this.b.actor.draw();
 };
 if (f.capture) { out(t.page); this.hasPage = true; }
 out(null);
@@ -3216,7 +3290,8 @@ case 'again': g.again(); break;
 case 'next': { const i = g.stage.plate.index + 1; if (i < PLATES.length) g.play(i); else g.openBlank('epilogue', 'dawn'); break; }
 case 'margin': g.pickNote(arg); break;
 case 'spark': g.save.data.spark = arg; g.save.now(); this.repaint(); break;
-case 'quality': S.quality = arg; g.perf = { ema: 16, slow: 0, good: 0 }; g.renderer.setDynamic(1); set(); this.repaint(); break;
+case 'quality': S.quality = arg; g.perf = { ema: 16, slow: 0, good: 0 }; // measure afresh
+g.renderer.setDynamic(1); set(); this.repaint(); break;
 case 'flip': S[arg] = arg === 'calm' ? !g.calm : !S[arg]; set(); this.repaint(); break;
 case 'full': this.fullscreen(); break;
 case 'wipe': this.show('wipe', true); break;
@@ -3308,7 +3383,7 @@ return `${head('Sparks', `Who carries the light. You hold ${count(n, 'seal')}.`)
 settings(g, ui) {
 const s = g.set, range = (k, t) => `<label class="set"><span>${t}</span><input type="range" min="0" max="100" step="5" value="${Math.round(s[k] * 100)}" data-set="${k}" style="--v:${Math.round(s[k] * 100)}%"><output>${Math.round(s[k] * 100)}</output></label>`, flip = (k, t, sub, on) => `<button class="set flip" data-do="flip:${k}" role="switch" aria-checked="${on}"><span>${t}<small>${sub}</small></span><b>${on ? 'On' : 'Off'}</b></button>`;
 return `${head('Settings')}<div class="sets" data-in><div>${range('master', 'Volume')}${range('music', 'Music')}${range('sfx', 'Sounds')}
-<div class="set"><span>Picture</span><div class="choices">${['auto', 'low', 'medium', 'high', 'ultra'].map(q => `<button data-do="quality:${q}" aria-pressed="${s.quality === q}">${q}</button>`).join('')}</div></div>${range('shake', 'Camera shake')}</div><div>
+<div class="set"><span>Picture</span><div class="choices">${['auto', 'low', 'medium', 'high', 'ultra'].map(q => `<button data-do="quality:${q}" aria-pressed="${s.quality === q}">${q}</button>`).join('')}</div></div>${g.renderer.software ? '<p class="fine">Your browser is drawing without the graphics chip. For the full picture, open the browser’s settings, search for “graphics acceleration”, turn it on and restart the browser.</p>' : ''}${range('shake', 'Camera shake')}</div><div>
 ${flip('toggle', 'Tap to hold', 'Press once to catch a star, again to let go.', s.toggle)}${flip('gentle', 'Gentle light', 'Your flames never go out. Applies from the next plate.', s.gentle)}${flip('calm', 'Less motion', 'Fades in place of page turns, and a still camera.', g.calm)}${flip('haptics', 'Vibration', 'On phones and controllers that support it.', s.haptics)}
 <button class="set flip" data-do="full"><span>Full screen</span><b>${document.fullscreenElement ? 'Leave' : 'Enter'}</b></button>${ui.g.stage?.world && ui.g.paused ? '' : '<button class="set flip" data-do="wipe"><span>Erase progress</span><b>Erase</b></button>'}</div></div><footer data-in>${item('back', 'Back')}</footer>`;
 },
@@ -3385,7 +3460,7 @@ this.canvas = canvas; this.save = new Save(); this.audio = new Audio(); this.inp
 this.renderer = new Renderer(canvas); this.scene = new Scene(); this.fx = new Fx(); this.ui = new UI(root, this);
 this.cam = { x: PLATE_W / 2, y: PLATE_H / 2, zoom: 0.6, roll: 0 }; this.trauma = 0; this.time = 0; this.scale = 1; this.freeze = 0; this.last = 0;
 this.stage = null; this.paused = false; this.turn = null; this.swap = null; this.fade = 1; this.reliefs = new Map(); this.errors = 0;
-this.candle = { x: PLATE_W / 2, y: PLATE_H / 2 }; this.perf = { ema: 16, slow: 0, good: 0, raised: false };
+this.candle = { x: PLATE_W / 2, y: PLATE_H / 2 }; this.perf = { ema: 16, slow: 0, good: 0, hold: 1 };
 this.wire();
 }
 get set() { return this.save.data.settings; }
@@ -3416,17 +3491,19 @@ this.renderer.resize(true); this.stageTitle(); this.ui.show('title');
 if (this.save.recovered) this.ui.toast('One copy of your save was damaged. The other was used.');
 else if (this.save.lost) this.ui.toast('Your save could not be read, so this is a clean page. The damaged copy was set aside.');
 else if (!this.save.persistent) this.ui.toast('This browser is not keeping saves, so progress lasts until you close the page.');
+else if (this.renderer.software) this.ui.toast('Your browser is not using the graphics chip, so the picture is simpler. Settings says how to turn it on.');
 requestAnimationFrame(t => this.frame(t));
 }
 applySettings() {
 const s = this.set, auto = s.quality === 'auto';
-this.renderer.setQuality(auto ? (matchMedia('(pointer: coarse)').matches ? 'medium' : 'high') : s.quality); if (!auto) this.renderer.setDynamic(1);
+if (this.picture !== s.quality) { this.picture = s.quality; this.renderer.setQuality(auto ? (matchMedia('(pointer: coarse)').matches ? 'medium' : 'high') : s.quality); if (!auto) this.renderer.setDynamic(1); }
 this.fx.density = QUALITY[this.renderer.quality].particles; this.input.toggle = s.toggle; this.input.latched = false;
 for (const k of ['master', 'music', 'sfx']) this.audio.setVolume(k, s[k]);
 document.documentElement.classList.toggle('calm', this.calm);
 }
 resized() {
-this.renderer.resize(); const s = this.stage;
+const r = this.renderer; if (r.software) { r.div = 0; this.perf = { ema: 16, slow: 0, good: 0, hold: 0.5 }; }
+r.resize(); const s = this.stage;
 if (s && s.portrait !== undefined && s.portrait !== this.portrait) { if (s.kind === 'title') this.stageTitle(); else this.stageBlank(s.theme); }
 else if (s?.kind === 'title') { s.zoom = this.renderer.cssW / (s.portrait ? s.plate.w * 1.01 : clamp(1060 * (this.renderer.cssW / this.renderer.cssH), 1500, 1960)); }
 this.ui.resized();
@@ -3447,12 +3524,33 @@ if (this.errors < 5) return;
 this.errors = 0; this.turn = this.swap = null; this.paused = false;
 try { this.stageTitle(); this.ui.show('title'); this.ui.toast('That page tore. Your progress is safe.'); } catch (again) { console.error(again); this.ui.fatal(again); }
 }
+/** Auto picture: settle quickly on the best one this computer can draw smoothly. */
 watchSpeed(raw) {
-if (this.set.quality !== 'auto' || raw > 0.25 || this.turn || document.hidden) return;
-const p = this.perf, ms = raw * 1000; p.ema += (ms - p.ema) * 0.04;
-if (p.ema > 21.5) { p.slow += raw; p.good = 0; } else { p.slow = Math.max(0, p.slow - raw); p.good += raw; }
-if (p.slow > 1.2) { p.slow = 0; p.ema = 17; const r = this.renderer; if (r.dynamic > 0.62) r.setDynamic(r.dynamic - 0.12); else if (r.quality === 'high') { r.setQuality('medium'); r.setDynamic(0.9); } else if (r.quality === 'medium') { r.setQuality('low'); r.setDynamic(1); } this.fx.density = QUALITY[r.quality].particles; p.lowered = (p.lowered || 0) + 1; }
-else if (p.good > 25 && this.renderer.dynamic < 1 && (p.lowered || 0) < 4) { p.good = 0; this.renderer.setDynamic(this.renderer.dynamic + 0.08); }
+const p = this.perf, r = this.renderer;
+if ((this.set.quality !== 'auto' && !r.software) || p.settled || this.turn || document.hidden) return;
+const t = Math.min(raw, 0.5); if (p.hold > 0) { p.hold -= t; return; }
+const long = t * 1000 > p.ema * 2.5, ms = long && !p.long ? p.ema * 2.5 : t * 1000; p.long = long; // one long hitch says little, two in a row say a lot
+p.ema += (ms - p.ema) * (1 - Math.exp(-t / 0.4));
+if (p.ema > 20.5) { p.slow += t; p.good = 0; } else { p.slow = Math.max(0, p.slow - t); p.good += t; }
+if (p.slow > (p.ema > 40 ? 0.5 : 1.2)) this.easePicture(p, r);
+else if (r.software) { if (p.good > 12 && p.ema < 17.6 && !p.lowered) { p.good = 0; r.setCoarse(-1); } }
+else if (p.good > 25 && r.dynamic < 1 && (p.lowered || 0) < 4) { p.good = 0; r.setDynamic(r.dynamic + 0.08); }
+}
+/** Drawing time follows the pixel count, so step by how far off the pace we are. */
+easePicture(p, r) {
+if (r.software) {
+const helped = !p.before || p.ema < p.before * 0.92;
+if (!helped) { r.setCoarse(-1); p.settled = true; } else if (!r.setCoarse(1)) p.settled = true;
+p.before = p.ema; p.slow = 0; p.ema = 17; p.hold = 0.3; p.lowered = (p.lowered || 0) + 1; return;
+}
+const now = { quality: r.quality, dynamic: r.dynamic }, order = ['ultra', 'high', 'medium', 'low', 'lite'], floor = r.quality === 'lite' ? 0.4 : 0.62;
+p.stuck = p.before && p.ema < 45 && p.ema > p.before * 0.92 ? (p.stuck || 0) + 1 : 0; if (!p.stuck) p.start = now;
+if (p.stuck >= 2) { r.setQuality(p.start.quality); r.setDynamic(p.start.dynamic); p.settled = true; }
+else if (p.ema > 60 && r.quality !== 'lite') { r.setQuality('lite'); r.setDynamic(0.8); }
+else if (r.dynamic > floor + 0.01) r.setDynamic(Math.max(floor, r.dynamic * clamp(Math.sqrt(16 / p.ema), 0.6, 0.9)));
+else if (r.quality !== 'lite') { r.setQuality(order[order.indexOf(r.quality) + 1]); r.setDynamic(0.9); }
+else p.settled = true;
+this.fx.density = QUALITY[r.quality].particles; p.before = p.ema; p.slow = 0; p.ema = 17; p.lowered = (p.lowered || 0) + 1;
 }
 update(dt) {
 this.time += dt;
@@ -3566,7 +3664,7 @@ this.begin({ kind: 'hour', plate: p, world: w, box: [0, 0, 1, 0], emboss: 0, bea
 }
 begin(s) {
 const p = s.plate, w = s.world, e = w.ember; Object.assign(s, { age: 0, slow: 1, wonAt: 0, panel: 0, nib: 0, chart: 0.8, emberC: hex(this.spark.id === 'candle' ? this.palette.ember : this.spark.color), told: {} });
-this.stage = s; this.scene.reset(); this.fx.clear(); this.input.clear(); this.freeze = 0; this.trauma = 0; this.scale = 1;
+this.stage = s; this.perf.hold = 0.8; this.scene.reset(); this.fx.clear(); this.input.clear(); this.freeze = 0; this.trauma = 0; this.scale = 1;
 Object.assign(this.cam, { x: e.x, y: e.y, zoom: this.playZoom() * 0.9, roll: 0 }); this.audio.music.setKey(p.scale, p.root, p.melody, p.boss ? 'boss' : s.kind === 'hour' ? 'night' : 'play');
 this.ui.beginPlate(s, this);
 }

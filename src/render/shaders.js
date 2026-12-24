@@ -12,6 +12,11 @@ vec2 toWorld(vec2 c){ vec2 d=c/uView.zw; return uView.xy+vec2(d.x*uRoll.x+d.y*uR
 const HASH = `float hash(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
 `;
 
+// Film curve and screen gamma in one, for shaders that write finished colour.
+// Takes the square root of the light. Fitted to film() below, never off by more than 0.0015.
+const TONE = `uniform float uFade; vec3 toneRoot(vec3 s){ return clamp(s*(.6001+s*(1.3346+s*9.5272))/(1.+s*(.688+s*(1.8017+s*9.3004))),0.,1.); } vec3 tone(vec3 x){ return toneRoot(sqrt(max(x,0.))); }
+`;
+
 // ── Baked, tileable material textures ───────────────────────────────────────
 const TILE = `${HASH}
 float vn(vec2 p,vec2 per){ vec2 i=floor(p),f=fract(p); f=f*f*f*(f*(f*6.-15.)+10.);
@@ -100,7 +105,7 @@ void main(){ vec4 r=texture(uRelief,uv); float n=texture(uPaper,w/600.).a;
 export const BATCH_VS = `${HEAD}layout(location=0) in vec4 aPos; layout(location=1) in vec4 aCol; layout(location=2) in vec4 aK; ${VIEW}
 out vec2 uv; out vec4 col; flat out vec2 kp; out vec2 al; out vec2 w; out vec2 scr;
 void main(){ uv=aPos.zw; col=aCol; kp=aK.xy; al=aK.zw; w=aPos.xy; vec2 c=toClip(aPos.xy); scr=c*.5+.5; gl_Position=vec4(c,0,1); }`;
-export const BATCH_FS = `${HEAD}in vec2 uv; in vec4 col; flat in vec2 kp; in vec2 al; in vec2 w; in vec2 scr; out vec4 o; ${HASH}
+const batchFS = lite => `${HEAD}in vec2 uv; in vec4 col; flat in vec2 kp; in vec2 al; in vec2 w; in vec2 scr; out vec4 o; ${HASH}${lite ? TONE : ''}
 uniform sampler2D uLabels,uLeafTex,uLight; uniform int uMode; uniform float uTime,uAmbient,uPx;
 void main(){ int k=int(kp.x+.5); float a=1.; vec3 c=col.rgb; float d=length(uv);
  if(k==1){ a=max(0.,1.-d); a=a*a*(.35+.65*a*a); }
@@ -116,7 +121,37 @@ void main(){ int k=int(kp.x+.5); float a=1.; vec3 c=col.rgb; float d=length(uv);
  else if(k==10){ float y=1.-abs(uv.y); a=y*y*(.35+.65*y); }
  if(uMode>0){ o=vec4(sqrt(max(c,0.)),a*col.a); return; }
  if(al.y>0.){ vec3 L=texture(uLight,scr).rgb; c*=mix(vec3(1.),vec3(uAmbient)*1.1+L*1.25,al.y); }
- a*=col.a; o=vec4(c*a,a*(1.-al.x)); }`;
+ a*=col.a; ${lite ? 'vec3 g=tone(c*a); o=vec4(mix(tone(c)*a,g,al.x),mix(a,max(g.r,max(g.g,g.b))*.75,al.x))*vec4(vec3(uFade),1.);' : 'o=vec4(c*a,a*(1.-al.x));'} }`;
+export const BATCH_FS = batchFS(false), ACTOR_LITE_FS = batchFS(true);
+
+// ── The light path ──────────────────────────────────────────────────────────
+// For computers drawing without a graphics chip, where every pixel is paid for
+// by the processor. The page is baked once per plate, and light, film and
+// vignette happen in a single pass straight to the screen.
+// Corners carry the world position, so no pixel has to work it out.
+export const LITE_VS = `${HEAD}${VIEW} uniform vec4 uMap; out vec2 uv,w,st; void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2); uv=p; p=p*2.-1.; w=toWorld(p); st=w*uMap.xy+uMap.zw; gl_Position=vec4(p,0,1); }`;
+export const SHEET_FS = `${HEAD}in vec2 st; out vec4 o; uniform sampler2D uSheet; void main(){ o=texture(uSheet,st,-.35); }`;
+/** Paper grain and the embossed creature, as slopes: xy slope, z blotches. */
+export const GRAIN_FS = `${HEAD}in vec2 w; out vec4 o; uniform sampler2D uPaper,uRelief; uniform vec4 uBox; uniform float uEmboss;
+void main(){ vec4 p=texture(uPaper,w/300.),b=texture(uPaper,w/760.+.21); vec2 n=((p.xy-.5)*1.5+(b.xy-.5)*.9);
+ vec2 q=(w-uBox.xy)/(uBox.z*vec2(4.,2.6))+.5; if(uEmboss>0.&&all(greaterThan(q,vec2(0.)))&&all(lessThan(q,vec2(1.)))){ vec2 k=vec2(1./768.,1./499.)*1.5;
+  n-=vec2(textureLod(uRelief,q+vec2(k.x,0),1.).r-textureLod(uRelief,q-vec2(k.x,0),1.).r,textureLod(uRelief,q+vec2(0,k.y),1.).r-textureLod(uRelief,q-vec2(0,k.y),1.).r)*uEmboss*3.2; }
+ o=vec4(clamp(n*.25+.5,0.,1.),b.a,1.); }`;
+/** All the light falling on the page, at half size: it is smooth, so nobody can tell. */
+export const GLOW_FS = `${HEAD}in vec2 uv,w,st; out vec4 o; uniform sampler2D uLight,uGrain; uniform vec4 uEmber; uniform vec3 uEmberCol,uTint; uniform float uAmbient,uVig;
+void main(){ vec4 p=texture(uGrain,st); vec3 L=texture(uLight,uv).rgb; vec2 n=p.xy*4.-2.;
+ vec2 de=uEmber.xy-w; float r2=dot(de,de),cut=clamp(1.21-r2*7.6e-7,0.,1.),att=uEmber.z/(1.+r2*2.381e-5)*cut*cut,re=max(0.,1.+dot(n,de)*inversesqrt(r2+3600.)*2.1);
+ vec2 v=(uv-.5)*vec2(1.,.92); float vg=1.-dot(v,v)*uVig; vec3 T=uAmbient*(1.+dot(n,vec2(-.3375,-.465)))+L*1.2+uEmberCol*(att*re*1.62);
+ o=vec4(sqrt(T*uTint)*vg/2.2,p.z); }`;
+export const LITE_FS = `${HEAD}in vec2 uv,w,st; out vec4 o; ${TONE}
+uniform sampler2D uMat,uGlow,uInk,uLeafTex; uniform vec2 uInkSize; uniform vec4 uEmber; uniform vec3 uEmberCol,uInkCol; uniform float uInkOn,uTime;
+void main(){ vec4 m=texture(uMat,uv),g=texture(uGlow,uv); vec3 q=g.rgb*2.2,s=m.rgb*q;
+ if(m.a>.02){ vec4 l=texture(uLeafTex,w/210.); vec2 N=(l.xy-.5)*1.9; float env=smoothstep(-.55,.85,N.x*.8-N.y*1.1+.22*sin((w.x+w.y)*.0045+uTime*.35)); env=.55+.75*env*env;
+  vec2 de=uEmber.xy-w; float r2=dot(de,de),sh=max(0.,1.+dot(N,de)*inversesqrt(r2+3600.)*1.6); sh*=sh/(1.+r2*2.381e-5)*uEmber.z; s=mix(s,sqrt((s*s*(env+sh*.35)+uEmberCol*sh*sh*.10)*(.72+.28*l.b)),m.a); }
+ if(uInkOn>0.){ vec4 k=texture(uInk,((w+(g.a-.5)*vec2(60.,-46.))/14.+.5)/uInkSize);
+  if(k.r>.03||k.g>.01){ float body=smoothstep(.42,.54,k.r),rim=smoothstep(.80,.46,k.r)*body; vec3 c=s*s*mix(vec3(1.),vec3(.42,.42,.52),smoothstep(.10,.5,k.r)),T=q*q;
+   c=mix(c,uInkCol*(1.+T*.6+rim*3.)+T*rim*.05,body); float h=k.g; c+=mix(vec3(1.,.16,.02),vec3(1.,.72,.25),h)*(h*h*.7+h*(1.-h)*.4)*uEmberCol.r; s=sqrt(c); } }
+ o=vec4(toneRoot(s)*uFade,1.); }`;
 
 // ── Light, composite, post ──────────────────────────────────────────────────
 export const COMPOSITE_FS = `${HEAD}in vec2 uv; out vec4 o; ${VIEW}

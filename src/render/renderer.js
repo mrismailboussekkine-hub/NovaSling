@@ -13,13 +13,14 @@ export const hex = h => [1, 3, 5].map(i => lin(parseInt(h.slice(i, i + 2), 16) /
 // Quality is a pixel budget rather than a scale, so a phone with a small dense
 // screen and a desktop with a large coarse one both spend what they can afford.
 export const QUALITY = {
+  lite:   { pixels: 0.50e6, dpr: 1, bloom: 0, detail: 0.7, particles: 0.4 }, // its own drawing path, see finishLite
   low:    { pixels: 0.42e6, dpr: 1.5, bloom: 3, detail: 0.7, particles: 0.45 },
   medium: { pixels: 0.95e6, dpr: 2, bloom: 4, detail: 0.9, particles: 0.7 },
   high:   { pixels: 2.10e6, dpr: 2, bloom: 4, detail: 1, particles: 1 },
   ultra:  { pixels: 4.60e6, dpr: 3, bloom: 5, detail: 1.1, particles: 1.35 },
 };
 
-const GILD_SLOTS = 8;
+const GILD_SLOTS = 8, SHEET = 1536, DESK = 240;
 const ANIMS = { bound: 0, swim: 1, flap: 2, slither: 3, sail: 4, glide: 5, walk: 6, wave: 7 };
 
 export class Renderer {
@@ -37,7 +38,7 @@ export class Renderer {
   }
 
   build(g) {
-    const gl = (this.gl = g.gl); this.hdr = g.hdr; this.ldr = g.ldr;
+    const gl = (this.gl = g.gl); this.software = g.software; this.div = 0; this.sheet = this.grain = null; this.hdr = g.hdr; this.ldr = g.ldr;
     const P = (v, f, n) => new Program(gl, v, f, n);
     this.p = {
       page: P(SH.FULL_VS, SH.PAGE_FS, 'page'), chart: P(SH.CHART_VS, SH.CHART_FS, 'chart'), gild: P(SH.GILD_VS, SH.GILD_FS, 'gild'),
@@ -46,6 +47,7 @@ export class Renderer {
       turn: P(SH.TURN_VS, SH.TURN_FS, 'turn'), shade: P(SH.FULL_VS, SH.SHADE_FS, 'shade'),
       paper: P(SH.FULL_VS, SH.PAPER_FS, 'paper'), leaf: P(SH.FULL_VS, SH.LEAF_FS, 'leaf'), slope: P(SH.FULL_VS, SH.SLOPE_FS, 'slope'),
     };
+    if (this.software) { this.quality = 'lite'; this.canvas.style.imageRendering = 'pixelated'; } if (this.quality === 'lite') this.liteShaders();
     this.empty = gl.createVertexArray();
     this.white = makeTexture(gl, 1, 1, this.ldr, { data: new Uint8Array([255, 255, 255, 255]) });
     this.black = makeTexture(gl, 1, 1, this.ldr, { data: new Uint8Array([0, 0, 0, 0]) });
@@ -57,6 +59,11 @@ export class Renderer {
     this.gilds = Array.from({ length: GILD_SLOTS }, () => ({ ...this.mesh(2, [2]), on: false }));
     this.grid = this.gridMesh(48, 30);
     this.t = {}; this.W = 0; this.H = 0; this.hasPage = false; this.turnGrid = null;
+  }
+
+  liteShaders() {
+    if (this.p.lite) return; const P = (v, f, n) => new Program(this.gl, v, f, n);
+    Object.assign(this.p, { sheet: P(SH.LITE_VS, SH.SHEET_FS, 'sheet'), grain: P(SH.LITE_VS, SH.GRAIN_FS, 'grain'), glow: P(SH.LITE_VS, SH.GLOW_FS, 'glow'), lite: P(SH.LITE_VS, SH.LITE_FS, 'lite'), actorLite: P(SH.BATCH_VS, SH.ACTOR_LITE_FS, 'actorLite') });
   }
 
   /** Wait for the shaders without blocking the page, then bake the paper and leaf. */
@@ -88,19 +95,28 @@ export class Renderer {
   full() { const gl = this.gl; gl.bindVertexArray(this.empty); gl.drawArrays(gl.TRIANGLES, 0, 3); }
 
   // ── Sizing ───────────────────────────────────────────────────────────────
-  setQuality(q) { if (!QUALITY[q]) q = 'high'; if (q !== this.quality) { this.quality = q; this.resize(true); } }
-  setDynamic(k) { k = clamp(k, 0.5, 1); if (Math.abs(k - this.dynamic) > 0.01) { this.dynamic = k; this.resize(true); } }
+  setQuality(q) { if (this.software) q = 'lite'; // whatever was asked for: anything richer runs at a few frames a second
+     if (!QUALITY[q]) q = 'high'; if (q === 'lite') this.liteShaders(); if (q !== this.quality) { this.quality = q; this.resize(true); } }
+  setDynamic(k) { k = clamp(k, 0.4, 1); if (Math.abs(k - this.dynamic) > 0.01) { this.dynamic = k; this.resize(true); } }
+  /** Software drawing only: a coarser (+1) or finer (-1) fraction of the screen. False when there is none. */
+  setCoarse(by) { const d = this.div + by; if (d < 1 || d > 8 || (by > 0 && this.W < 330)) return false; this.div = d; this.resize(true); return true; }
   resize(force) {
     const gl = this.gl, q = QUALITY[this.quality], c = this.canvas, dpr = Math.min(window.devicePixelRatio || 1, q.dpr);
     const cw = Math.max(1, c.clientWidth || window.innerWidth), ch = Math.max(1, c.clientHeight || window.innerHeight);
     const k = Math.min(dpr, Math.sqrt(q.pixels / (cw * ch))) * this.dynamic;
-    const max = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096, W = clamp(Math.round(cw * k), 2, max), H = clamp(Math.round(ch * k), 2, max);
+    const max = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096; let W = clamp(Math.round(cw * k), 2, max), H = clamp(Math.round(ch * k), 2, max);
+    if (this.software) {
+      // Without a graphics chip, even stretching the picture smoothly over the window costs more than a frame.
+      // Drawing at a whole fraction of the screen lets the browser double or triple pixels instead, which is nearly free.
+      const real = window.devicePixelRatio || 1, sw = cw * real, sh = ch * real, budget = 0.24e6 * clamp((navigator.hardwareConcurrency || 4) / 4, 1, 4);
+      this.div ||= clamp(Math.ceil(Math.sqrt(sw * sh / budget) - 0.08), 1, 8); W = Math.max(2, Math.ceil(sw / this.div)); H = Math.max(2, Math.ceil(sh / this.div));
+    }
     this.cssW = cw; this.cssH = ch; this.px = W / cw;
     if (!force && W === this.W && H === this.H) return;
     this.W = c.width = W; this.H = c.height = H;
     for (const t of Object.values(this.t)) Array.isArray(t) ? t.forEach(x => freeTarget(gl, x)) : freeTarget(gl, t);
     const mk = (w, h, f = this.hdr.fmt) => makeTarget(gl, w, h, f);
-    this.t = { mat: mk(W, H, this.ldr), hdr: mk(W, H), light: mk(W / 8, H / 8), bloom: Array.from({ length: q.bloom }, (_, i) => mk(W / 2 ** (i + 1), H / 2 ** (i + 1))), page: mk(W, H, this.ldr) };
+    this.t = this.quality === 'lite' ? { mat: mk(W, H, this.ldr), light: mk(W / 6, H / 6), glow: mk(W / 2, H / 2, this.ldr), page: mk(W, H, this.ldr) } : { mat: mk(W, H, this.ldr), hdr: mk(W, H), light: mk(W / 8, H / 8), bloom: Array.from({ length: q.bloom }, (_, i) => mk(W / 2 ** (i + 1), H / 2 ** (i + 1))), page: mk(W, H, this.ldr) };
     this.hasPage = false;
   }
 
@@ -114,10 +130,10 @@ export class Renderer {
     this.pal = Object.fromEntries(['page', 'stain', 'line', 'leaf', 'ink', 'ember'].map(k => [k, hex(palette[k])]));
     this.pal.ambient = palette.ambient; this.pal.pale = palette.pale;
     this.gilds.forEach(g => { g.on = false; });
-    this.inkVersion = -1;
+    this.inkVersion = -1; this.sheetFor = null;
   }
   setRelief(data) {
-    const gl = this.gl; this.relief = data;
+    const gl = this.gl; this.relief = data; this.sheetFor = null;
     gl.bindTexture(gl.TEXTURE_2D, this.reliefTex.tex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, RELIEF_W, RELIEF_H, gl.RGBA, gl.UNSIGNED_BYTE, data); gl.generateMipmap(gl.TEXTURE_2D);
   }
@@ -151,12 +167,13 @@ export class Renderer {
     bindTarget(gl, t.light); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.blendFunc(gl.ONE, gl.ONE);
     p.batch.use({ ...V, uMode: 0, uTime: f.time, uAmbient: 1, uPx: px, uLabels: this.black, uLeafTex: this.leafTex, uLight: this.black }); b.light.draw();
 
-    bindTarget(gl, t.mat); gl.disable(gl.BLEND);
-    p.page.use({ ...V, uPaper: this.paper, uPage: pal.page, uStain: pal.stain, uSize: [this.page.plate.w, this.page.plate.h], uAge: 1 }); this.full();
-    gl.enable(gl.BLEND);
     const pigment = () => gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE_MINUS_SRC_ALPHA), leaf = () => gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    pigment(); p.chart.use({ ...V, uPx: px, uColor: pal.line, uAlpha: f.chartAlpha ?? 0.8 }); this.drawMesh(this.chart.ink);
-    leaf(); p.chart.set({ uColor: pal.leaf, uAlpha: (f.chartAlpha ?? 0.8) * 1.1 }); this.drawMesh(this.chart.leaf);
+    const page = (V, px, a = f.chartAlpha ?? 0.8) => {
+      gl.disable(gl.BLEND); p.page.use({ ...V, uPaper: this.paper, uPage: pal.page, uStain: pal.stain, uSize: [this.page.plate.w, this.page.plate.h], uAge: 1 }); this.full(); gl.enable(gl.BLEND);
+      pigment(); p.chart.use({ ...V, uPx: px, uColor: pal.line, uAlpha: a }); this.drawMesh(this.chart.ink);
+      leaf(); p.chart.set({ uColor: pal.leaf, uAlpha: a * 1.1 }); this.drawMesh(this.chart.leaf);
+    };
+    if (q === QUALITY.lite) this.laySheet(page, V, f.chartAlpha ?? 0.8, f.emboss || 0, box); else { bindTarget(gl, t.mat); page(V, px); }
     const flat = { ...V, uTime: f.time, uAmbient: ambient, uPx: px, uLabels: this.labels.tex, uLeafTex: this.leafTex, uLight: t.light };
     pigment(); p.batch.use({ ...flat, uMode: 1 }); b.pigment.draw();
 
@@ -168,8 +185,9 @@ export class Renderer {
     if (f.beast && f.beast.alpha > 0.001) this.drawBeast(f.beast, V, pigment, leaf);
     leaf(); p.batch.use({ ...flat, uMode: 2 }); b.leaf.draw();
 
-    bindTarget(gl, t.hdr); gl.disable(gl.BLEND);
     const e = f.ember || { x: 0, y: 0, power: 0 };
+    if (q === QUALITY.lite) return this.finishLite(f, V, flat, e, ambient);
+    bindTarget(gl, t.hdr); gl.disable(gl.BLEND);
     p.comp.use({ ...V, uMat: t.mat, uLight: t.light, uInk: f.ink && this.inkTex ? this.inkTex : this.black, uPaper: this.paper, uLeafTex: this.leafTex, uRelief: this.reliefTex,
       uLightPx: [1 / t.light.w, 1 / t.light.h], uInkSize: f.ink ? [f.ink.gw, f.ink.gh] : [1, 1], uEmber: [e.x, e.y, e.power, 0], uEmberCol: e.color || pal.ember, uInkCol: pal.ink,
       uAmbient: ambient, uInkOn: f.ink && f.ink.active ? 1 : 0, uEmboss: f.emboss || 0, uTime: f.time, uDetail: q.detail, uBox: box }); this.full();
@@ -189,6 +207,34 @@ export class Renderer {
       const S = (f.shocks || []).map(s => this.shock(s, f.cam));
       p.final.use({ uHdr: t.hdr, uBloom: t.bloom[0], uRes: [this.W, this.H], uTime: f.time % 97, uBloomK: 0.42, uVig: f.vignette ?? 0.55, uFade: f.fade ?? 1, uGrain: pal.pale ? 0.02 : 0.028, uSat: f.sat ?? 1.06, uTint: f.tint || [1, 1, 1], uShock: S[0] || [0, 0, 0, 0], uShock2: S[1] || [0, 0, 0, 0] });
       this.full();
+    };
+    if (f.capture) { out(t.page); this.hasPage = true; }
+    out(null);
+    if (f.turn && this.hasPage) this.drawTurn(f.turn, f.time);
+    gl.bindVertexArray(null);
+  }
+
+  /** The bare page never changes during a plate, so it is painted once and then only copied. */
+  laySheet(page, V, alpha, emboss, box) {
+    const { gl, p, t } = this, { w, h } = this.page.plate, W = w + DESK * 2, H = h + DESK * 2, key = `${alpha} ${emboss} ${box}`;
+    this.map = [1 / W, -1 / H, DESK / W, 1 - DESK / H];
+    if (this.sheetFor !== key) {
+      const flat = { uView: [w / 2, h / 2, 2 / W, -2 / H], uRoll: [1, 0] }, mips = t => { gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST); gl.generateMipmap(gl.TEXTURE_2D); };
+      this.sheet ||= makeTarget(gl, SHEET, SHEET * H / W, this.ldr, { mip: true }); this.grain ||= makeTarget(gl, SHEET, SHEET * H / W, this.ldr, { mip: true }); this.sheetFor = key;
+      bindTarget(gl, this.sheet); page(flat, W / SHEET, alpha); mips(this.sheet);
+      bindTarget(gl, this.grain); gl.disable(gl.BLEND); p.grain.use({ ...flat, uMap: this.map, uPaper: this.paper, uRelief: this.reliefTex, uBox: box, uEmboss: emboss }); this.full(); mips(this.grain);
+    }
+    bindTarget(gl, t.mat); gl.disable(gl.BLEND); p.sheet.use({ ...V, uSheet: this.sheet, uMap: this.map }); this.full(); gl.enable(gl.BLEND);
+  }
+  /** Light, film and actors in one go, straight to the screen: no HDR buffer and no bloom. */
+  finishLite(f, V, flat, e, ambient) {
+    const { gl, p, t, pal } = this, fade = f.fade ?? 1;
+    const at = { ...V, uMap: this.map, uEmber: [e.x, e.y, e.power, 0], uEmberCol: e.color || pal.ember };
+    gl.disable(gl.BLEND); bindTarget(gl, t.glow); p.glow.use({ ...at, uLight: t.light, uGrain: this.grain, uTint: f.tint || [1, 1, 1], uAmbient: ambient, uVig: f.vignette ?? 0.55 }); this.full();
+    const out = target => {
+      bindTarget(gl, target, this.W, this.H); gl.disable(gl.BLEND);
+      p.lite.use({ ...at, uMat: t.mat, uGlow: t.glow, uInk: f.ink && this.inkTex ? this.inkTex : this.black, uLeafTex: this.leafTex, uInkSize: f.ink ? [f.ink.gw, f.ink.gh] : [1, 1], uInkCol: pal.ink, uInkOn: f.ink && f.ink.active ? 1 : 0, uTime: f.time, uFade: fade }); this.full();
+      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); p.actorLite.use({ ...flat, uMode: 0, uFade: fade }); this.b.actor.draw();
     };
     if (f.capture) { out(t.page); this.hasPage = true; }
     out(null);

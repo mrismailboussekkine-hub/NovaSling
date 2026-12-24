@@ -28,7 +28,7 @@ export class Game {
     this.renderer = new Renderer(canvas); this.scene = new Scene(); this.fx = new Fx(); this.ui = new UI(root, this);
     this.cam = { x: PLATE_W / 2, y: PLATE_H / 2, zoom: 0.6, roll: 0 }; this.trauma = 0; this.time = 0; this.scale = 1; this.freeze = 0; this.last = 0;
     this.stage = null; this.paused = false; this.turn = null; this.swap = null; this.fade = 1; this.reliefs = new Map(); this.errors = 0;
-    this.candle = { x: PLATE_W / 2, y: PLATE_H / 2 }; this.perf = { ema: 16, slow: 0, good: 0, raised: false };
+    this.candle = { x: PLATE_W / 2, y: PLATE_H / 2 }; this.perf = { ema: 16, slow: 0, good: 0, hold: 1 };
     this.wire();
   }
 
@@ -62,18 +62,21 @@ export class Game {
     if (this.save.recovered) this.ui.toast('One copy of your save was damaged. The other was used.');
     else if (this.save.lost) this.ui.toast('Your save could not be read, so this is a clean page. The damaged copy was set aside.');
     else if (!this.save.persistent) this.ui.toast('This browser is not keeping saves, so progress lasts until you close the page.');
+    else if (this.renderer.software) this.ui.toast('Your browser is not using the graphics chip, so the picture is simpler. Settings says how to turn it on.');
     requestAnimationFrame(t => this.frame(t));
   }
 
   applySettings() {
     const s = this.set, auto = s.quality === 'auto';
-    this.renderer.setQuality(auto ? (matchMedia('(pointer: coarse)').matches ? 'medium' : 'high') : s.quality); if (!auto) this.renderer.setDynamic(1);
+    // Only when the choice itself changes: turning the volume down must not undo what Auto has settled on.
+    if (this.picture !== s.quality) { this.picture = s.quality; this.renderer.setQuality(auto ? (matchMedia('(pointer: coarse)').matches ? 'medium' : 'high') : s.quality); if (!auto) this.renderer.setDynamic(1); }
     this.fx.density = QUALITY[this.renderer.quality].particles; this.input.toggle = s.toggle; this.input.latched = false;
     for (const k of ['master', 'music', 'sfx']) this.audio.setVolume(k, s[k]);
     document.documentElement.classList.toggle('calm', this.calm);
   }
   resized() {
-    this.renderer.resize(); const s = this.stage;
+    const r = this.renderer; if (r.software) { r.div = 0; this.perf = { ema: 16, slow: 0, good: 0, hold: 0.5 }; }
+    r.resize(); const s = this.stage;
     if (s && s.portrait !== undefined && s.portrait !== this.portrait) { if (s.kind === 'title') this.stageTitle(); else this.stageBlank(s.theme); }
     else if (s?.kind === 'title') { s.zoom = this.renderer.cssW / (s.portrait ? s.plate.w * 1.01 : clamp(1060 * (this.renderer.cssW / this.renderer.cssH), 1500, 1960)); }
     this.ui.resized();
@@ -96,12 +99,34 @@ export class Game {
     this.errors = 0; this.turn = this.swap = null; this.paused = false;
     try { this.stageTitle(); this.ui.show('title'); this.ui.toast('That page tore. Your progress is safe.'); } catch (again) { console.error(again); this.ui.fatal(again); }
   }
+  /** Auto picture: settle quickly on the best one this computer can draw smoothly. */
   watchSpeed(raw) {
-    if (this.set.quality !== 'auto' || raw > 0.25 || this.turn || document.hidden) return;
-    const p = this.perf, ms = raw * 1000; p.ema += (ms - p.ema) * 0.04;
-    if (p.ema > 21.5) { p.slow += raw; p.good = 0; } else { p.slow = Math.max(0, p.slow - raw); p.good += raw; }
-    if (p.slow > 1.2) { p.slow = 0; p.ema = 17; const r = this.renderer; if (r.dynamic > 0.62) r.setDynamic(r.dynamic - 0.12); else if (r.quality === 'high') { r.setQuality('medium'); r.setDynamic(0.9); } else if (r.quality === 'medium') { r.setQuality('low'); r.setDynamic(1); } this.fx.density = QUALITY[r.quality].particles; p.lowered = (p.lowered || 0) + 1; }
-    else if (p.good > 25 && this.renderer.dynamic < 1 && (p.lowered || 0) < 4) { p.good = 0; this.renderer.setDynamic(this.renderer.dynamic + 0.08); }
+    const p = this.perf, r = this.renderer;
+    if ((this.set.quality !== 'auto' && !r.software) || p.settled || this.turn || document.hidden) return;
+    const t = Math.min(raw, 0.5); if (p.hold > 0) { p.hold -= t; return; }
+    const long = t * 1000 > p.ema * 2.5, ms = long && !p.long ? p.ema * 2.5 : t * 1000; p.long = long; // one long hitch says little, two in a row say a lot
+    p.ema += (ms - p.ema) * (1 - Math.exp(-t / 0.4));
+    if (p.ema > 20.5) { p.slow += t; p.good = 0; } else { p.slow = Math.max(0, p.slow - t); p.good += t; }
+    if (p.slow > (p.ema > 40 ? 0.5 : 1.2)) this.easePicture(p, r);
+    else if (r.software) { if (p.good > 12 && p.ema < 17.6 && !p.lowered) { p.good = 0; r.setCoarse(-1); } }
+    else if (p.good > 25 && r.dynamic < 1 && (p.lowered || 0) < 4) { p.good = 0; r.setDynamic(r.dynamic + 0.08); }
+  }
+  /** Drawing time follows the pixel count, so step by how far off the pace we are. */
+  easePicture(p, r) {
+    if (r.software) {
+      const helped = !p.before || p.ema < p.before * 0.92;
+      if (!helped) { r.setCoarse(-1); p.settled = true; } else if (!r.setCoarse(1)) p.settled = true;
+      p.before = p.ema; p.slow = 0; p.ema = 17; p.hold = 0.3; p.lowered = (p.lowered || 0) + 1; return;
+    }
+    const now = { quality: r.quality, dynamic: r.dynamic }, order = ['ultra', 'high', 'medium', 'low', 'lite'], floor = r.quality === 'lite' ? 0.4 : 0.62;
+    // A battery saver can hold the whole browser to 30 frames. Fewer pixels would not help, so give them back.
+    p.stuck = p.before && p.ema < 45 && p.ema > p.before * 0.92 ? (p.stuck || 0) + 1 : 0; if (!p.stuck) p.start = now;
+    if (p.stuck >= 2) { r.setQuality(p.start.quality); r.setDynamic(p.start.dynamic); p.settled = true; }
+    else if (p.ema > 60 && r.quality !== 'lite') { r.setQuality('lite'); r.setDynamic(0.8); }
+    else if (r.dynamic > floor + 0.01) r.setDynamic(Math.max(floor, r.dynamic * clamp(Math.sqrt(16 / p.ema), 0.6, 0.9)));
+    else if (r.quality !== 'lite') { r.setQuality(order[order.indexOf(r.quality) + 1]); r.setDynamic(0.9); }
+    else p.settled = true;
+    this.fx.density = QUALITY[r.quality].particles; p.before = p.ema; p.slow = 0; p.ema = 17; p.lowered = (p.lowered || 0) + 1;
   }
 
   update(dt) {
@@ -229,7 +254,7 @@ export class Game {
   }
   begin(s) {
     const p = s.plate, w = s.world, e = w.ember; Object.assign(s, { age: 0, slow: 1, wonAt: 0, panel: 0, nib: 0, chart: 0.8, emberC: hex(this.spark.id === 'candle' ? this.palette.ember : this.spark.color), told: {} });
-    this.stage = s; this.scene.reset(); this.fx.clear(); this.input.clear(); this.freeze = 0; this.trauma = 0; this.scale = 1;
+    this.stage = s; this.perf.hold = 0.8; this.scene.reset(); this.fx.clear(); this.input.clear(); this.freeze = 0; this.trauma = 0; this.scale = 1;
     Object.assign(this.cam, { x: e.x, y: e.y, zoom: this.playZoom() * 0.9, roll: 0 }); this.audio.music.setKey(p.scale, p.root, p.melody, p.boss ? 'boss' : s.kind === 'hour' ? 'night' : 'play');
     this.ui.beginPlate(s, this);
   }

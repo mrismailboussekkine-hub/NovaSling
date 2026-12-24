@@ -13,7 +13,14 @@ export function openGL(canvas) {
   if (half) tries.push([gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT]);
   tries.push([gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE]);
   const hdr = tries.find(f => testFormat(gl, f));
-  return { gl, hdr: { fmt: hdr, isFloat: hdr[0] !== gl.RGBA8 }, ldr: [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE] };
+  return { gl, software: drawnByProcessor(gl), hdr: { fmt: hdr, isFloat: hdr[0] !== gl.RGBA8 }, ldr: [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE] };
+}
+
+/** True when the browser has no graphics chip to use, usually because hardware
+    acceleration is switched off, and is drawing on the processor instead. */
+function drawnByProcessor(gl) {
+  const x = gl.getExtension('WEBGL_debug_renderer_info'), name = String(gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+  return /swiftshader|basic render|llvmpipe|softpipe|software|\bwarp\b/i.test(name);
 }
 
 function testFormat(gl, [i, f, t]) {

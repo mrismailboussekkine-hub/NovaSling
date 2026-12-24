@@ -77,7 +77,8 @@ export class UI {
       case 'next': { const i = g.stage.plate.index + 1; if (i < PLATES.length) g.play(i); else g.openBlank('epilogue', 'dawn'); break; }
       case 'margin': g.pickNote(arg); break;
       case 'spark': g.save.data.spark = arg; g.save.now(); this.repaint(); break;
-      case 'quality': S.quality = arg; g.perf = { ema: 16, slow: 0, good: 0 }; g.renderer.setDynamic(1); set(); this.repaint(); break;
+      case 'quality': S.quality = arg; g.perf = { ema: 16, slow: 0, good: 0 }; // measure afresh
+        g.renderer.setDynamic(1); set(); this.repaint(); break;
       case 'flip': S[arg] = arg === 'calm' ? !g.calm : !S[arg]; set(); this.repaint(); break;
       case 'full': this.fullscreen(); break;
       case 'wipe': this.show('wipe', true); break;
@@ -177,7 +178,7 @@ const SCREENS = {
   settings(g, ui) {
     const s = g.set, range = (k, t) => `<label class="set"><span>${t}</span><input type="range" min="0" max="100" step="5" value="${Math.round(s[k] * 100)}" data-set="${k}" style="--v:${Math.round(s[k] * 100)}%"><output>${Math.round(s[k] * 100)}</output></label>`, flip = (k, t, sub, on) => `<button class="set flip" data-do="flip:${k}" role="switch" aria-checked="${on}"><span>${t}<small>${sub}</small></span><b>${on ? 'On' : 'Off'}</b></button>`;
     return `${head('Settings')}<div class="sets" data-in><div>${range('master', 'Volume')}${range('music', 'Music')}${range('sfx', 'Sounds')}
-      <div class="set"><span>Picture</span><div class="choices">${['auto', 'low', 'medium', 'high', 'ultra'].map(q => `<button data-do="quality:${q}" aria-pressed="${s.quality === q}">${q}</button>`).join('')}</div></div>${range('shake', 'Camera shake')}</div><div>
+      <div class="set"><span>Picture</span><div class="choices">${['auto', 'low', 'medium', 'high', 'ultra'].map(q => `<button data-do="quality:${q}" aria-pressed="${s.quality === q}">${q}</button>`).join('')}</div></div>${g.renderer.software ? '<p class="fine">Your browser is drawing without the graphics chip. For the full picture, open the browser’s settings, search for “graphics acceleration”, turn it on and restart the browser.</p>' : ''}${range('shake', 'Camera shake')}</div><div>
       ${flip('toggle', 'Tap to hold', 'Press once to catch a star, again to let go.', s.toggle)}${flip('gentle', 'Gentle light', 'Your flames never go out. Applies from the next plate.', s.gentle)}${flip('calm', 'Less motion', 'Fades in place of page turns, and a still camera.', g.calm)}${flip('haptics', 'Vibration', 'On phones and controllers that support it.', s.haptics)}
       <button class="set flip" data-do="full"><span>Full screen</span><b>${document.fullscreenElement ? 'Leave' : 'Enter'}</b></button>${ui.g.stage?.world && ui.g.paused ? '' : '<button class="set flip" data-do="wipe"><span>Erase progress</span><b>Erase</b></button>'}</div></div><footer data-in>${item('back', 'Back')}</footer>`;
   },

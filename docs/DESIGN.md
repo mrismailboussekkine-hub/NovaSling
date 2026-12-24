@@ -65,7 +65,17 @@ circle round two or more stars.
 **Quality is a pixel budget.** Settings set how many pixels are drawn (0.42 to
 4.6 million), not a scale factor, so a phone and a 4K monitor on *Medium* cost
 about the same. *Auto* starts at *High* (*Medium* on touch screens) and steps
-down when frames run late.
+down when frames run late. If fewer pixels do not help, the browser itself is
+capped (battery savers hold it to 30 frames), so the picture is given back.
+
+**A PC without graphics acceleration is a real case.** Some browsers have it
+switched off, and then the processor draws every pixel. The full picture ran at
+2.5 frames a second there. The *lite* path paints the bare page and its grain
+once per plate, lights it at half size, skips HDR and bloom, and applies the film
+curve in the last pass. It draws at a whole fraction of the screen, because the
+browser takes 24 ms to stretch a picture smoothly over a full HD window and almost
+nothing to repeat pixels. On the same dual-core laptop it now runs at about 60.
+Very weak graphics chips reach the same path through *Auto*.
 
 **Costly textures are baked once.** Paper grain and crumpled leaf are rendered to
 tiles at startup, in two passes. Doing it in one shader took over two seconds to

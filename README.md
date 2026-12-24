@@ -96,7 +96,10 @@ ready for any static host. On Vercel, `vercel.json` does this on every push to
 ## If something goes wrong
 
 - **"The page will not open"** means the browser has no WebGL 2. Turn on hardware acceleration, or update the browser.
-- **It runs slowly**: *Settings*, *Picture*. *Auto* lowers the resolution by itself when frames run late.
+- **It runs slowly, or looks blocky, on a PC**: the browser is probably not using the graphics chip. In Chrome
+  or Edge open the settings, search for *graphics acceleration*, turn it on and restart the browser. The game
+  spots this, says so, and switches to a lighter way of drawing that stays smooth until then.
+- **It still runs slowly**: *Settings*, *Picture*. *Auto* lowers the resolution by itself when frames run late.
 - **Progress** is kept in this browser, in two copies, so one damaged copy costs nothing. Clearing site data erases it. A page opened from disk and a page opened from a server keep separate progress.
 
 ## The original
